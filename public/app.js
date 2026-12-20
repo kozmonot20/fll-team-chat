@@ -17,6 +17,9 @@
   let myStream;
   let screenStream;
   let currentUsername = '';
+  let authDetails;
+  let isAdmin = false;
+  let adminLogin = false;
   let activeChannel = 'general';
   let activeCallRoom = null;
   let activePrivateUser = null;
@@ -27,12 +30,7 @@
   const connectingPeers = new Set();
   const mediaElements = new Map();
   const callUsernames = new Map();
-
-  const channelTitle = {
-    general: 'Genel Sohbet',
-    'meeting-1': 'Toplantı Odası 1',
-    'meeting-2': 'Toplantı Odası 2'
-  };
+  const channelMap = new Map();
 
   function showLoginError(message) {
     loginError.textContent = message || '';
@@ -42,9 +40,16 @@
     messageList.replaceChildren();
   }
 
-  function renderMessage(message) {
+  function formatBytes(bytes) {
+    return bytes < 1024 * 1024
+      ? `${Math.max(1, Math.round(bytes / 1024))} KB`
+      : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function renderMessage(message, channel) {
     const article = document.createElement('article');
     article.className = 'flex gap-3';
+    article.dataset.messageId = message.id;
     const avatar = document.createElement('div');
     avatar.className = 'grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#394064] text-sm font-semibold';
     avatar.textContent = message.username.slice(0, 1).toUpperCase();
@@ -62,14 +67,41 @@
       hour: '2-digit',
       minute: '2-digit'
     });
-    const text = document.createElement('p');
-    text.className = 'whitespace-pre-wrap break-words text-sm leading-6 text-slate-300';
-    text.textContent = message.text;
     meta.append(name, time);
-    body.append(meta, text);
+    body.append(meta);
+
+    if (message.text) {
+      const text = document.createElement('p');
+      text.className = 'whitespace-pre-wrap break-words text-sm leading-6 text-slate-300';
+      text.textContent = message.text;
+      body.append(text);
+    }
+
+    for (const file of message.files || []) {
+      const link = document.createElement('a');
+      link.className = 'mt-2 inline-flex max-w-full items-center gap-2 rounded-lg border border-white/10 bg-panel px-3 py-2 text-sm text-violet-300 hover:bg-elevated';
+      link.href = `data:${file.type};base64,${file.data}`;
+      link.download = file.name;
+      link.textContent = `↓ ${file.name} · ${formatBytes(file.size)}`;
+      body.append(link);
+    }
+
+    if (isAdmin || message.username === currentUsername) {
+      const removeButton = document.createElement('button');
+      removeButton.className = 'mt-2 text-xs text-muted hover:text-rose-400';
+      removeButton.textContent = 'Mesajı sil';
+      removeButton.addEventListener('click', () => {
+        socket.emit('chat:message:delete', { channel, id: message.id });
+      });
+      body.append(removeButton);
+    }
     article.append(avatar, body);
     messageList.append(article);
     messageList.scrollTop = messageList.scrollHeight;
+  }
+
+  function privateChannelId(first, second) {
+    return `private:${[first.toLowerCase(), second.toLowerCase()].sort().join(':')}`;
   }
 
   function openChannel(channel, title, privateUser = null) {
@@ -77,20 +109,53 @@
     activeChannel = channel;
     activePrivateUser = privateUser;
     $('#channel-title').textContent = title;
-    $('#channel-subtitle').textContent = privateUser ? 'Özel mesaj' : 'Takımınla yazış';
-    $('#header-icon').textContent = privateUser ? '@' : '#';
+    $('#channel-subtitle').textContent = privateUser ? 'Özel mesaj' : 'Takım sohbeti';
+    $('#header-icon').textContent = privateUser ? '@' : (channelMap.get(channel)?.type === 'voice' ? '◖' : '#');
     $('#message-input').placeholder = `${title} kanalına mesaj gönder`;
     $('#direct-call-controls').classList.toggle('hidden', !privateUser);
     $('#direct-call-controls').classList.toggle('flex', Boolean(privateUser));
+    $('#group-call-btn').classList.toggle('hidden', channelMap.get(channel)?.type !== 'voice');
     clearMessages();
-    if (channel === 'general') {
-      socket.emit('chat:history:request', channel);
-    } else if (privateUser) {
-      socket.emit('private:open', privateUser);
-    }
+    if (!socket?.connected) return;
+    if (privateUser) socket.emit('private:open', privateUser);
+    else socket.emit('channel:join', channel);
     document.querySelectorAll('.channel-btn, .user-btn').forEach((button) => {
       button.classList.remove('bg-elevated', 'text-white');
     });
+  }
+
+  function renderChannels(channels) {
+    channelMap.clear();
+    channels.forEach((channel) => channelMap.set(channel.id, channel));
+    const textList = $('#text-channels');
+    const voiceList = $('#voice-channels');
+    textList.replaceChildren();
+    voiceList.replaceChildren();
+    for (const channel of channels) {
+      const button = document.createElement('button');
+      button.className = 'channel-btn mb-1 flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-300 transition hover:bg-elevated';
+      const icon = document.createElement('span');
+      icon.className = 'text-lg text-muted';
+      icon.textContent = channel.type === 'voice' ? '◖' : '#';
+      const label = document.createElement('span');
+      label.className = 'min-w-0 flex-1 truncate';
+      label.textContent = channel.name;
+      button.append(icon, label);
+      if (isAdmin && channel.id !== 'general' && !channel.fixed) {
+        const remove = document.createElement('span');
+        remove.className = 'text-xs text-muted hover:text-rose-400';
+        remove.textContent = '×';
+        remove.title = 'Grubu sil';
+        remove.addEventListener('click', (event) => {
+          event.stopPropagation();
+          socket.emit('admin:channel:delete', channel.id, handleResult);
+        });
+        button.append(remove);
+      }
+      button.addEventListener('click', () => openChannel(channel.id, channel.name));
+      (channel.type === 'voice' ? voiceList : textList).append(button);
+    }
+    if (!channelMap.has(activeChannel)) openChannel('general', channelMap.get('general')?.name || 'Genel Sohbet');
   }
 
   function addVideoTile(id, label, stream, isLocal = false) {
@@ -123,7 +188,7 @@
   async function ensureMedia() {
     if (myStream) return myStream;
     if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error('Tarayıcı ses ve görüntü erişimini desteklemiyor. HTTPS bağlantısı kullanın.');
+      throw new Error('Tarayıcı ses ve görüntü erişimini desteklemiyor. HTTPS kullanın.');
     }
     myStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
     addVideoTile('local', `${currentUsername} (siz)`, myStream, true);
@@ -138,12 +203,8 @@
     ensureMedia()
       .then((stream) => {
         const call = peer.call(peerId, stream, { metadata: { username: currentUsername } });
-        if (call) {
-          callUsernames.set(peerId, remoteUsername);
-          attachCall(call, remoteUsername);
-        } else {
-          connectingPeers.delete(peerId);
-        }
+        if (call) attachCall(call, remoteUsername);
+        else connectingPeers.delete(peerId);
       })
       .catch((error) => {
         connectingPeers.delete(peerId);
@@ -201,9 +262,6 @@
     calls.clear();
     connectingPeers.clear();
     callUsernames.clear();
-    for (const id of [...mediaElements.keys()]) {
-      if (id !== 'local') removeVideoTile(id);
-    }
     if (screenStream) {
       screenStream.getTracks().forEach((track) => track.stop());
       screenStream = null;
@@ -220,15 +278,13 @@
     chatPanel.classList.remove('hidden');
     $('#mic-btn').classList.remove('bg-rose-600');
     $('#camera-btn').classList.remove('bg-rose-600');
-    $('#mic-btn').title = 'Mikrofonu sustur';
-    $('#camera-btn').title = 'Kamerayı kapat';
     localAudioEnabled = true;
     localVideoEnabled = true;
-    $('#channel-title').textContent = activePrivateUser || channelTitle[activeChannel] || 'Genel Sohbet';
-    $('#channel-subtitle').textContent = activePrivateUser ? 'Özel mesaj' : 'Takımınla yazış';
-    $('#header-icon').textContent = activePrivateUser ? '@' : '#';
-    $('#direct-call-controls').classList.toggle('hidden', !activePrivateUser);
-    $('#direct-call-controls').classList.toggle('flex', Boolean(activePrivateUser));
+    $('#channel-title').textContent = activePrivateUser
+      || channelMap.get(activeChannel)?.name
+      || 'Genel Sohbet';
+    $('#channel-subtitle').textContent = activePrivateUser ? 'Özel mesaj' : 'Takım sohbeti';
+    $('#header-icon').textContent = activePrivateUser ? '@' : (channelMap.get(activeChannel)?.type === 'voice' ? '◖' : '#');
   }
 
   function renderUsers(list) {
@@ -246,7 +302,7 @@
       info.className = 'min-w-0 flex-1';
       const name = document.createElement('span');
       name.className = 'block truncate text-sm text-slate-300';
-      name.textContent = user.username;
+      name.textContent = `${user.username}${user.isAdmin ? ' · yönetici' : ''}`;
       const presence = document.createElement('span');
       presence.className = 'block text-[11px] text-muted';
       presence.textContent = user.callRoom ? 'Görüşmede' : 'Çevrimiçi';
@@ -261,72 +317,120 @@
     });
   }
 
-  function privateChannelId(first, second) {
-    return `private:${[first.toLowerCase(), second.toLowerCase()].sort().join(':')}`;
+  function handleResult(result) {
+    if (!result?.ok) window.alert(result?.error || 'İşlem tamamlanamadı.');
+    else window.alert('Kaydedildi.');
   }
 
-  loginForm.addEventListener('submit', (event) => {
-    event.preventDefault();
-    showLoginError('');
-    currentUsername = $('#username-input').value.trim();
-    socket = window.io({
-      auth: {
-        username: currentUsername,
-        password: $('#password-input').value
-      }
+  function renderAccounts(names) {
+    const select = $('#account-select');
+    select.replaceChildren();
+    if (!names.length) {
+      const option = document.createElement('option');
+      option.textContent = 'Henüz üye hesabı yok';
+      option.value = '';
+      select.append(option);
+      return;
+    }
+    names.forEach((name) => {
+      const option = document.createElement('option');
+      option.value = name;
+      option.textContent = name;
+      select.append(option);
     });
+  }
+
+  function resetSocketState() {
+    if (activeCallRoom) leaveCall(false);
+    appScreen.classList.add('hidden');
+    loginScreen.classList.remove('hidden');
+    $('#admin-panel').classList.add('hidden');
+    currentUsername = '';
+    isAdmin = false;
+  }
+
+  function setupSocketEvents() {
     socket.on('connect', () => {
-      loginScreen.classList.add('hidden');
-      appScreen.classList.remove('hidden');
-      $('#self-name').textContent = currentUsername;
-      $('#self-avatar').textContent = currentUsername.slice(0, 1).toUpperCase();
       $('#connection-status').innerHTML = '<span class="h-2 w-2 rounded-full bg-emerald-400"></span>Bağlı';
-      if (window.Peer) {
-        peer = new window.Peer(undefined, {
-          host: window.location.hostname,
-          port: Number(window.location.port) || (window.location.protocol === 'https:' ? 443 : 80),
-          path: '/peerjs',
-          secure: window.location.protocol === 'https:'
-        });
-        peer.on('open', (id) => socket.emit('peer:register', id));
-        peer.on('call', async (call) => {
-          try {
-            const stream = await ensureMedia();
-            call.answer(stream);
-            const caller = users.get((call.metadata?.username || '').toLowerCase());
-            attachCall(call, caller?.username || call.metadata?.username || 'Ekip üyesi');
-          } catch (error) {
-            window.alert(`Görüşme başlatılamadı: ${error.message}`);
-          }
-        });
-        peer.on('error', (error) => console.error('Peer bağlantı hatası:', error));
-      }
+      socket.emit('auth:login', authDetails, (result) => {
+        if (!result?.ok) {
+          showLoginError(result?.error || 'Giriş yapılamadı.');
+          socket.disconnect();
+          return;
+        }
+        currentUsername = result.username;
+        isAdmin = result.isAdmin;
+        $('#team-name').textContent = result.teamName;
+        $('#team-name-input').value = result.teamName;
+        $('#self-name').textContent = currentUsername;
+        $('#self-avatar').textContent = currentUsername.slice(0, 1).toUpperCase();
+        $('#admin-open').classList.toggle('hidden', !isAdmin);
+        $('#account-open').classList.toggle('hidden', isAdmin);
+        loginScreen.classList.add('hidden');
+        appScreen.classList.remove('hidden');
+        renderChannels(result.channels);
+        if (activeChannel !== 'general') socket.emit('channel:join', activeChannel);
+        if (activePrivateUser) socket.emit('private:open', activePrivateUser);
+        if (peer?.id) socket.emit('peer:register', peer.id);
+        if (!peer && window.Peer) {
+          peer = new window.Peer(undefined, {
+            host: window.location.hostname,
+            port: Number(window.location.port) || (window.location.protocol === 'https:' ? 443 : 80),
+            path: '/peerjs',
+            secure: window.location.protocol === 'https:'
+          });
+          peer.on('open', (id) => socket.emit('peer:register', id));
+          peer.on('call', async (call) => {
+            try {
+              const stream = await ensureMedia();
+              call.answer(stream);
+              const name = call.metadata?.username || 'Ekip üyesi';
+              attachCall(call, users.get(name.toLowerCase())?.username || name);
+            } catch (error) {
+              window.alert(`Görüşme başlatılamadı: ${error.message}`);
+            }
+          });
+          peer.on('error', (error) => console.error('Peer bağlantı hatası:', error));
+        }
+      });
     });
-    socket.on('connect_error', (error) => {
-      showLoginError(error.message);
-      socket.disconnect();
-    });
+    socket.on('connect_error', (error) => showLoginError(error.message));
     socket.on('disconnect', () => {
       $('#connection-status').innerHTML = '<span class="h-2 w-2 rounded-full bg-rose-400"></span>Bağlantı kesildi';
+      if (appScreen.classList.contains('hidden')) return;
+      window.setTimeout(() => {
+        if (!socket.connected) resetSocketState();
+      }, 1000);
     });
     socket.on('users:update', renderUsers);
+    socket.on('team:update', ({ name }) => {
+      $('#team-name').textContent = name;
+      $('#team-name-input').value = name;
+      document.title = `${name} · Sohbet`;
+    });
+    socket.on('channels:update', renderChannels);
+    socket.on('channel:deleted', ({ id }) => {
+      if (activeChannel === id) openChannel('general', channelMap.get('general')?.name || 'Genel Sohbet');
+    });
     socket.on('chat:history', ({ channel, messages }) => {
       if (channel !== activeChannel) return;
       clearMessages();
-      messages.forEach(renderMessage);
+      messages.forEach((message) => renderMessage(message, channel));
     });
     socket.on('chat:message', ({ channel, message }) => {
-      if (channel === activeChannel) renderMessage(message);
+      if (channel === activeChannel) renderMessage(message, channel);
     });
+    socket.on('chat:message-deleted', ({ channel, id }) => {
+      if (channel !== activeChannel) return;
+      const message = [...messageList.children].find((item) => item.dataset.messageId === id);
+      message?.remove();
+    });
+    socket.on('accounts:update', renderAccounts);
     socket.on('call:participants', ({ participants }) => {
       participants.forEach(({ username, peerId }) => connectToPeer(peerId, username));
     });
-    socket.on('call:participant-joined', ({ username, peerId }) => {
-      connectToPeer(peerId, username);
-    });
-    socket.on('call:participant-updated', ({ username, peerId }) => {
-      connectToPeer(peerId, username);
-    });
+    socket.on('call:participant-joined', ({ username, peerId }) => connectToPeer(peerId, username));
+    socket.on('call:participant-updated', ({ username, peerId }) => connectToPeer(peerId, username));
     socket.on('call:participant-left', ({ username }) => {
       for (const [peerId, callUsername] of callUsernames) {
         if (callUsername.toLowerCase() === username.toLowerCase()) {
@@ -340,9 +444,37 @@
     socket.on('call:invited', async ({ roomId, username }) => {
       if (!window.confirm(`${username} sizinle özel bir görüşme başlatmak istiyor. Katılsın mı?`)) return;
       const peerUser = users.get(username.toLowerCase());
-      await joinCall(roomId, `${username} ile görüşme`, true);
-      if (peerUser?.peerId) connectToPeer(peerUser.peerId, username);
+      if (await joinCall(roomId, `${username} ile görüşme`, true) && peerUser?.peerId) {
+        connectToPeer(peerUser.peerId, username);
+      }
     });
+  }
+
+  $('#admin-mode').addEventListener('change', (event) => {
+    adminLogin = event.target.checked;
+    $('#team-password-wrap').classList.toggle('hidden', adminLogin);
+    $('#team-password-input').required = !adminLogin;
+    $('#password-label').textContent = adminLogin ? 'Yönetici Şifresi' : 'Kişisel Şifre';
+    $('#username-input').value = adminLogin ? 'admin' : '';
+    $('#username-input').readOnly = adminLogin;
+  });
+
+  loginForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    showLoginError('');
+    authDetails = adminLogin
+      ? { username: 'admin', password: $('#password-input').value, isAdmin: true }
+      : {
+        username: $('#username-input').value.trim(),
+        teamPassword: $('#team-password-input').value,
+        password: $('#password-input').value
+      };
+    if (!socket) {
+      socket = window.io({ autoConnect: false });
+      setupSocketEvents();
+    }
+    if (socket.connected) socket.disconnect();
+    socket.connect();
   });
 
   document.querySelectorAll('.channel-btn').forEach((button) => {
@@ -350,57 +482,89 @@
   });
   document.querySelectorAll('.call-room-btn').forEach((button) => {
     button.addEventListener('click', () => {
-      const id = button.dataset.callRoom;
-      joinCall(id, channelTitle[id]);
+      const channel = channelMap.get(button.dataset.callRoom);
+      if (channel) {
+        openChannel(channel.id, channel.name);
+        joinCall(channel.id, channel.name);
+      }
     });
   });
 
-  $('#message-form').addEventListener('submit', (event) => {
+  $('#group-call-btn').addEventListener('click', () => {
+    const channel = channelMap.get(activeChannel);
+    if (channel?.type === 'voice') joinCall(channel.id, channel.name);
+  });
+
+  $('#message-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const input = $('#message-input');
     const text = input.value.trim();
-    if (!text || !socket?.connected) return;
-    if (activeChannel === 'general' || activePrivateUser) {
-      socket.emit('chat:send', { channel: activeChannel, text });
-      input.value = '';
+    const file = $('#file-input').files[0];
+    if ((!text && !file) || !socket?.connected) return;
+    const files = [];
+    if (file) {
+      if (file.size > 3 * 1024 * 1024) {
+        window.alert('Tek seferde en fazla 3 MB dosya paylaşabilirsiniz.');
+        return;
+      }
+      let data;
+      try {
+        data = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result).split(',')[1]);
+          reader.onerror = () => reject(new Error('Dosya okunamadı.'));
+          reader.readAsDataURL(file);
+        });
+      } catch (error) {
+        window.alert(error.message);
+        return;
+      }
+      files.push({ name: file.name, type: file.type || 'application/octet-stream', data });
     }
+    const channel = activeChannel;
+    if (channel === 'general' || activePrivateUser || channelMap.has(channel)) {
+      socket.emit('chat:send', { channel, text, files });
+      input.value = '';
+      $('#file-input').value = '';
+      $('#file-name').textContent = '';
+    }
+  });
+
+  $('#file-input').addEventListener('change', (event) => {
+    const file = event.target.files[0];
+    $('#file-name').textContent = file ? file.name : '';
   });
 
   $('#mic-btn').addEventListener('click', () => {
     localAudioEnabled = !localAudioEnabled;
     myStream?.getAudioTracks().forEach((track) => { track.enabled = localAudioEnabled; });
     $('#mic-btn').classList.toggle('bg-rose-600', !localAudioEnabled);
-    $('#mic-btn').title = localAudioEnabled ? 'Mikrofonu sustur' : 'Mikrofon sesini aç';
   });
-
   $('#camera-btn').addEventListener('click', () => {
     localVideoEnabled = !localVideoEnabled;
     myStream?.getVideoTracks().forEach((track) => { track.enabled = localVideoEnabled; });
     $('#camera-btn').classList.toggle('bg-rose-600', !localVideoEnabled);
-    $('#camera-btn').title = localVideoEnabled ? 'Kamerayı kapat' : 'Kamerayı aç';
   });
-
   $('#screen-btn').addEventListener('click', async () => {
     if (!activeCallRoom) return;
     try {
       if (!screenStream) {
         screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
-        const screenTrack = screenStream.getVideoTracks()[0];
+        const track = screenStream.getVideoTracks()[0];
         addVideoTile('local', `${currentUsername} (ekran)`, screenStream, true);
         for (const call of calls.values()) {
           const sender = call.peerConnection.getSenders().find((item) => item.track?.kind === 'video');
-          if (sender) await sender.replaceTrack(screenTrack);
+          if (sender) await sender.replaceTrack(track);
         }
-        screenTrack.addEventListener('ended', async () => {
+        track.addEventListener('ended', async () => {
           if (!screenStream) return;
-          screenStream.getTracks().forEach((track) => track.stop());
+          screenStream.getTracks().forEach((item) => item.stop());
           screenStream = null;
-          if (myStream) {
-            addVideoTile('local', `${currentUsername} (siz)`, myStream, true);
-            for (const call of calls.values()) {
-              const sender = call.peerConnection.getSenders().find((item) => item.track?.kind === 'video');
-              if (sender) await sender.replaceTrack(myStream.getVideoTracks()[0]);
-            }
+          if (!myStream) return;
+          addVideoTile('local', `${currentUsername} (siz)`, myStream, true);
+          for (const call of calls.values()) {
+            const sender = call.peerConnection.getSenders().find((item) => item.track?.kind === 'video');
+            if (sender) await sender.replaceTrack(myStream.getVideoTracks()[0]);
           }
         }, { once: true });
       } else {
@@ -429,12 +593,69 @@
   $('#logout-btn').addEventListener('click', async () => {
     await leaveCall();
     peer?.destroy();
+    peer = null;
+    authDetails = null;
     socket?.disconnect();
     socket = null;
-    peer = null;
-    appScreen.classList.add('hidden');
-    loginScreen.classList.remove('hidden');
+    resetSocketState();
     loginForm.reset();
+    $('#username-input').readOnly = false;
+    $('#admin-mode').checked = false;
+    $('#team-password-wrap').classList.remove('hidden');
+    $('#team-password-input').required = true;
+    $('#password-label').textContent = 'Kişisel Şifre';
+    adminLogin = false;
     showLoginError('');
+  });
+
+  $('#admin-open').addEventListener('click', () => {
+    $('#admin-panel').classList.remove('hidden');
+    socket.emit('admin:accounts:request');
+  });
+  $('#admin-close').addEventListener('click', () => $('#admin-panel').classList.add('hidden'));
+  $('#settings-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    socket.emit('admin:settings:update', {
+      name: $('#team-name-input').value,
+      teamPassword: $('#new-team-password').value
+    }, (result) => {
+      if (!result?.ok) return handleResult(result);
+      $('#new-team-password').value = '';
+      window.alert('Takım ayarları güncellendi.');
+    });
+  });
+  $('#channel-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    socket.emit('admin:channel:create', {
+      name: $('#new-channel-name').value,
+      type: $('#new-channel-type').value
+    }, (result) => {
+      if (result?.ok) $('#new-channel-name').value = '';
+      handleResult(result);
+    });
+  });
+  $('#admin-password-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    socket.emit('admin:account:password', {
+      username: $('#account-select').value,
+      password: $('#reset-user-password').value
+    }, (result) => {
+      if (result?.ok) $('#reset-user-password').value = '';
+      handleResult(result);
+    });
+  });
+  $('#account-open').addEventListener('click', () => $('#account-panel').classList.remove('hidden'));
+  $('#account-close').addEventListener('click', () => $('#account-panel').classList.add('hidden'));
+  $('#account-password-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    socket.emit('account:password:update', {
+      currentPassword: $('#current-password').value,
+      newPassword: $('#new-password').value
+    }, (result) => {
+      if (result?.ok) {
+        $('#account-password-form').reset();
+        window.alert('Kişisel şifre güncellendi.');
+      } else handleResult(result);
+    });
   });
 })();

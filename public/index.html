@@ -7,25 +7,34 @@
     <title>FLL Team Chat</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script>
-      tailwind.config = {
-        theme: {
-          extend: {
-            colors: {
-              ink: '#111318',
-              panel: '#191c23',
-              elevated: '#222630',
-              accent: '#7c6cf2',
-              muted: '#9299a8'
+      if (window.tailwind) {
+        window.tailwind.config = {
+          theme: {
+            extend: {
+              colors: {
+                ink: '#111318',
+                panel: '#191c23',
+                elevated: '#222630',
+                accent: '#7c6cf2',
+                muted: '#9299a8'
+              }
             }
           }
-        }
-      };
+        };
+      }
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
-      body { font-family: "DM Sans", sans-serif; }
+      body { font-family: "DM Sans", sans-serif; background: #111318; color: #f1f3f8; margin: 0; }
+      .hidden { display: none !important; }
+      #login-screen { display: flex; min-height: 100vh; align-items: center; justify-content: center; }
+      #login-form { width: min(100% - 2rem, 26rem); padding: 2rem; border: 1px solid #ffffff1a; border-radius: 1rem; background: #191c23; }
+      #app-screen { height: 100vh; min-height: 560px; }
+      #app-screen > div { display: flex; height: 100%; }
+      #app-screen aside { width: 260px; flex-shrink: 0; background: #191c23; }
+      #app-screen section { display: flex; min-width: 0; flex: 1; flex-direction: column; }
       .scrollbar-thin { scrollbar-width: thin; scrollbar-color: #3a3f4a transparent; }
       .video-tile video { object-fit: cover; }
     </style>
@@ -41,12 +50,19 @@
           <div><h1 class="text-xl font-bold">FLL Team Chat</h1><p class="text-sm text-muted">Ekibinle bağlantıda kal</p></div>
         </div>
         <label class="mb-2 block text-sm font-medium" for="username-input">Kullanıcı Adı</label>
-        <input id="username-input" required minlength="2" maxlength="24" autocomplete="username" pattern="[\p{L}\p{N}_-]+" class="mb-5 w-full rounded-xl border border-white/10 bg-ink px-4 py-3 outline-none transition focus:border-accent" placeholder="Örn. Ada">
-        <label class="mb-2 block text-sm font-medium" for="password-input">Ekip Şifresi</label>
-        <input id="password-input" required type="password" autocomplete="current-password" class="w-full rounded-xl border border-white/10 bg-ink px-4 py-3 outline-none transition focus:border-accent" placeholder="Ekip şifresi">
+        <input id="username-input" required minlength="2" maxlength="24" autocomplete="username" class="mb-5 w-full rounded-xl border border-white/10 bg-ink px-4 py-3 outline-none transition focus:border-accent" placeholder="Örn. Ada">
+        <div id="team-password-wrap">
+          <label class="mb-2 block text-sm font-medium" for="team-password-input">Takım Şifresi</label>
+          <input id="team-password-input" required type="password" autocomplete="off" class="mb-5 w-full rounded-xl border border-white/10 bg-ink px-4 py-3 outline-none transition focus:border-accent" placeholder="Yöneticinin belirlediği takım şifresi">
+        </div>
+        <label id="password-label" class="mb-2 block text-sm font-medium" for="password-input">Kişisel Şifre</label>
+        <input id="password-input" required minlength="8" type="password" autocomplete="current-password" class="w-full rounded-xl border border-white/10 bg-ink px-4 py-3 outline-none transition focus:border-accent" placeholder="İlk girişte hesabın oluşturulur">
         <p id="login-error" class="mt-3 min-h-5 text-sm text-rose-400" role="alert"></p>
         <button class="mt-2 w-full rounded-xl bg-accent px-4 py-3 font-semibold transition hover:bg-violet-500" type="submit">Sohbete Katıl</button>
-        <p class="mt-5 text-center text-xs text-muted">Bu oda en fazla 8 kişi içindir.</p>
+        <label class="mt-5 flex cursor-pointer items-center justify-center gap-2 text-xs text-muted">
+          <input id="admin-mode" type="checkbox" class="accent-violet-500"> Yönetici girişi
+        </label>
+        <p class="mt-3 text-center text-xs text-muted">Takım şifresiyle ilk girişte kullanıcı hesabı oluşturulur.</p>
       </form>
     </main>
 
@@ -55,20 +71,13 @@
         <aside class="flex w-[260px] shrink-0 flex-col border-r border-white/5 bg-panel">
           <div class="flex h-16 items-center gap-3 border-b border-white/5 px-5">
             <div class="grid h-9 w-9 place-items-center rounded-xl bg-accent font-bold">F</div>
-            <div><p class="font-bold">FLL Team</p><p class="text-xs text-muted">Takım alanı</p></div>
+            <div><p id="team-name" class="font-bold">FLL Team</p><p class="text-xs text-muted">Takım alanı</p></div>
           </div>
           <nav class="scrollbar-thin flex-1 overflow-y-auto px-3 py-5">
             <p class="mb-2 px-2 text-[11px] font-bold uppercase tracking-widest text-muted">Mesajlar</p>
-            <button data-channel="general" class="channel-btn mb-1 flex w-full items-center gap-3 rounded-lg bg-elevated px-3 py-2.5 text-left text-sm text-white">
-              <span class="text-lg text-muted">#</span> Genel Sohbet
-            </button>
+            <div id="text-channels"></div>
             <p class="mb-2 mt-7 px-2 text-[11px] font-bold uppercase tracking-widest text-muted">Sesli kanallar</p>
-            <button data-call-room="meeting-1" class="call-room-btn mb-1 flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-300 transition hover:bg-elevated">
-              <span class="text-base">◖</span> Toplantı Odası 1
-            </button>
-            <button data-call-room="meeting-2" class="call-room-btn mb-1 flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-300 transition hover:bg-elevated">
-              <span class="text-base">◖</span> Toplantı Odası 2
-            </button>
+            <div id="voice-channels"></div>
             <div class="mb-2 mt-8 flex items-center justify-between px-2">
               <p class="text-[11px] font-bold uppercase tracking-widest text-muted">Çevrimiçi</p>
               <span id="online-count" class="rounded-full bg-elevated px-2 py-0.5 text-xs text-muted">0</span>
@@ -80,7 +89,11 @@
               <div id="self-avatar" class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[#394064] text-sm font-semibold">?</div>
               <div class="min-w-0"><p id="self-name" class="truncate text-sm font-semibold"></p><p class="text-xs text-emerald-400">Çevrimiçi</p></div>
             </div>
-            <button id="logout-btn" title="Çıkış yap" class="rounded-lg p-2 text-muted hover:bg-elevated hover:text-white">↪</button>
+            <div class="flex items-center gap-1">
+              <button id="account-open" title="Kişisel şifre" class="hidden rounded-lg p-2 text-muted hover:bg-elevated hover:text-white">⚙</button>
+              <button id="admin-open" title="Yönetim paneli" class="hidden rounded-lg p-2 text-muted hover:bg-elevated hover:text-white">⚙</button>
+              <button id="logout-btn" title="Çıkış yap" class="rounded-lg p-2 text-muted hover:bg-elevated hover:text-white">↪</button>
+            </div>
           </div>
         </aside>
 
@@ -91,6 +104,9 @@
               <div><h2 id="channel-title" class="font-semibold">Genel Sohbet</h2><p id="channel-subtitle" class="text-xs text-muted">Takımınla yazış</p></div>
             </div>
             <div class="flex items-center gap-4">
+              <div class="flex items-center gap-2">
+                <button id="group-call-btn" class="hidden rounded-lg bg-accent px-3 py-2 text-xs font-semibold hover:bg-violet-500">Görüşmeye katıl</button>
+              </div>
               <div id="direct-call-controls" class="hidden items-center gap-2">
                 <button id="voice-call-btn" class="rounded-lg bg-elevated px-3 py-2 text-xs font-semibold hover:bg-[#343946]">Sesli ara</button>
                 <button id="video-call-btn" class="rounded-lg bg-accent px-3 py-2 text-xs font-semibold hover:bg-violet-500">Görüntülü ara</button>
@@ -103,9 +119,12 @@
             <div id="messages" class="scrollbar-thin flex-1 space-y-5 overflow-y-auto px-6 py-6"></div>
             <form id="message-form" class="px-6 pb-6">
               <div class="flex items-center gap-3 rounded-xl border border-white/5 bg-panel px-4 py-2 focus-within:border-white/15">
+                <label for="file-input" title="Dosya ekle" class="cursor-pointer rounded-lg px-2 py-1 text-lg text-muted hover:bg-elevated hover:text-white">＋</label>
+                <input id="file-input" type="file" class="hidden">
                 <input id="message-input" maxlength="2000" autocomplete="off" class="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none placeholder:text-muted" placeholder="Genel Sohbet kanalına mesaj gönder">
                 <button aria-label="Mesaj gönder" class="grid h-9 w-9 place-items-center rounded-lg bg-accent text-lg hover:bg-violet-500" type="submit">↑</button>
               </div>
+              <p id="file-name" class="mt-1 truncate px-2 text-xs text-muted"></p>
             </form>
           </div>
 
@@ -126,5 +145,54 @@
         </section>
       </div>
     </div>
+
+    <section id="admin-panel" class="fixed inset-0 z-20 hidden flex items-center justify-center overflow-y-auto bg-black/70 p-4">
+      <div class="my-auto w-full max-w-xl rounded-2xl border border-white/10 bg-panel p-6 shadow-2xl">
+        <div class="mb-6 flex items-center justify-between">
+          <div><h2 class="text-xl font-bold">Yönetici paneli</h2><p class="text-sm text-muted">Takım, gruplar ve üye hesapları</p></div>
+          <button id="admin-close" class="rounded-lg px-3 py-2 text-muted hover:bg-elevated">✕</button>
+        </div>
+        <form id="settings-form" class="mb-7 space-y-3">
+          <h3 class="font-semibold">Takım ayarları</h3>
+          <label class="block text-sm text-muted" for="team-name-input">Takım adı</label>
+          <input id="team-name-input" required minlength="2" maxlength="40" class="w-full rounded-lg border border-white/10 bg-ink px-3 py-2 outline-none focus:border-accent">
+          <label class="block text-sm text-muted" for="new-team-password">Yeni takım şifresi (boş bırakılırsa değişmez)</label>
+          <input id="new-team-password" type="password" minlength="4" maxlength="64" autocomplete="new-password" class="w-full rounded-lg border border-white/10 bg-ink px-3 py-2 outline-none focus:border-accent">
+          <button class="rounded-lg bg-accent px-4 py-2 text-sm font-semibold hover:bg-violet-500">Ayarları kaydet</button>
+        </form>
+        <form id="channel-form" class="mb-7 space-y-3 border-t border-white/5 pt-5">
+          <h3 class="font-semibold">Grup oluştur</h3>
+          <div class="flex flex-col gap-2 sm:flex-row">
+            <input id="new-channel-name" required minlength="2" maxlength="32" placeholder="Grup adı" class="min-w-0 flex-1 rounded-lg border border-white/10 bg-ink px-3 py-2 outline-none focus:border-accent">
+            <select id="new-channel-type" class="rounded-lg border border-white/10 bg-ink px-3 py-2">
+              <option value="text">Yazı grubu</option>
+              <option value="voice">Sesli/görüntülü grup</option>
+            </select>
+          </div>
+          <button class="rounded-lg bg-elevated px-4 py-2 text-sm font-semibold hover:bg-[#343946]">Grup ekle</button>
+          <p class="text-xs text-muted">Grupları silmek için sol menüdeki × düğmesini kullan.</p>
+        </form>
+        <form id="admin-password-form" class="space-y-3 border-t border-white/5 pt-5">
+          <h3 class="font-semibold">Üye kişisel şifresini sıfırla</h3>
+          <select id="account-select" class="w-full rounded-lg border border-white/10 bg-ink px-3 py-2"></select>
+          <input id="reset-user-password" required minlength="8" maxlength="128" type="password" autocomplete="new-password" placeholder="Yeni kişisel şifre (en az 8 karakter)" class="w-full rounded-lg border border-white/10 bg-ink px-3 py-2 outline-none focus:border-accent">
+          <button class="rounded-lg bg-elevated px-4 py-2 text-sm font-semibold hover:bg-[#343946]">Şifreyi sıfırla</button>
+        </form>
+      </div>
+    </section>
+
+    <section id="account-panel" class="fixed inset-0 z-20 hidden flex items-center justify-center bg-black/70 p-4">
+      <div class="w-full max-w-md rounded-2xl border border-white/10 bg-panel p-6 shadow-2xl">
+        <div class="mb-5 flex items-center justify-between">
+          <h2 class="text-xl font-bold">Kişisel şifreyi değiştir</h2>
+          <button id="account-close" class="rounded-lg px-3 py-2 text-muted hover:bg-elevated">✕</button>
+        </div>
+        <form id="account-password-form" class="space-y-3">
+          <input id="current-password" required type="password" autocomplete="current-password" placeholder="Mevcut kişisel şifre" class="w-full rounded-lg border border-white/10 bg-ink px-3 py-2 outline-none focus:border-accent">
+          <input id="new-password" required minlength="8" maxlength="128" type="password" autocomplete="new-password" placeholder="Yeni kişisel şifre (en az 8 karakter)" class="w-full rounded-lg border border-white/10 bg-ink px-3 py-2 outline-none focus:border-accent">
+          <button class="w-full rounded-lg bg-accent px-4 py-2 font-semibold hover:bg-violet-500">Şifreyi değiştir</button>
+        </form>
+      </div>
+    </section>
   </body>
 </html>
