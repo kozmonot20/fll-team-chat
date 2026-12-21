@@ -37,6 +37,12 @@
       #app-screen section { display: flex; min-width: 0; flex: 1; flex-direction: column; }
       .scrollbar-thin { scrollbar-width: thin; scrollbar-color: #3a3f4a transparent; }
       .video-tile video { object-fit: cover; }
+      @keyframes wheel-spin { to { transform: rotate(1440deg); } }
+      .wheel-spinning { animation: wheel-spin 2s cubic-bezier(.15,.75,.2,1) both; }
+      @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+      .toast-in { animation: toast-in .2s ease-out; }
+      .confetti-piece { position: absolute; top: -1rem; width: .55rem; height: .8rem; animation: confetti-fall 2.7s ease-in forwards; }
+      @keyframes confetti-fall { to { opacity: 0; transform: translateY(105vh) rotate(720deg); } }
     </style>
     <script src="/socket.io/socket.io.js" defer></script>
     <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js" defer></script>
@@ -83,7 +89,29 @@
               <span id="online-count" class="rounded-full bg-elevated px-2 py-0.5 text-xs text-muted">0</span>
             </div>
             <div id="user-list" class="space-y-1"></div>
+            <button id="member-group-open" class="hidden mt-4 w-full rounded-lg border border-white/10 px-3 py-2 text-left text-xs font-semibold text-violet-300 hover:bg-elevated">＋ Geçici grup oluştur</button>
           </nav>
+          <div class="space-y-3 border-t border-white/5 px-4 py-3">
+            <button id="spin-open" class="hidden w-full rounded-lg bg-gradient-to-r from-violet-600 to-fuchsia-600 px-3 py-2 text-left text-xs font-semibold hover:brightness-110">🎡 Haftalık Şans Çarkı</button>
+            <div class="space-y-2" aria-label="Sistem kullanım kotaları">
+              <div>
+                <div class="mb-1 flex justify-between text-[10px] text-muted"><span>Kalan mesaj kotası</span><span id="stats-messages">—</span></div>
+                <div class="h-1 overflow-hidden rounded-full bg-elevated"><div id="stats-messages-bar" class="h-full rounded-full bg-violet-400 transition-all"></div></div>
+              </div>
+              <div>
+                <div class="mb-1 flex justify-between text-[10px] text-muted"><span>Kalan dosya alanı</span><span id="stats-storage">—</span></div>
+                <div class="h-1 overflow-hidden rounded-full bg-elevated"><div id="stats-storage-bar" class="h-full rounded-full bg-sky-400 transition-all"></div></div>
+              </div>
+              <div>
+                <div class="mb-1 flex justify-between text-[10px] text-muted"><span>Çevrimiçi üye</span><span id="stats-users">—</span></div>
+                <div class="h-1 overflow-hidden rounded-full bg-elevated"><div id="stats-users-bar" class="h-full rounded-full bg-emerald-400 transition-all"></div></div>
+              </div>
+              <div>
+                <div class="mb-1 flex justify-between text-[10px] text-muted"><span>Kanal</span><span id="stats-channels">—</span></div>
+                <div class="h-1 overflow-hidden rounded-full bg-elevated"><div id="stats-channels-bar" class="h-full rounded-full bg-amber-400 transition-all"></div></div>
+              </div>
+            </div>
+          </div>
           <div class="flex items-center justify-between border-t border-white/5 p-4">
             <div class="flex min-w-0 items-center gap-3">
               <div id="self-avatar" class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[#394064] text-sm font-semibold">?</div>
@@ -116,8 +144,15 @@
           </header>
 
           <div id="chat-panel" class="flex min-h-0 flex-1 flex-col">
+            <div class="px-6 pt-4">
+              <input id="message-search" type="search" autocomplete="off" placeholder="Mesajlarda gönderen veya metne göre ara…" class="w-full rounded-lg border border-white/5 bg-panel px-3 py-2 text-sm outline-none placeholder:text-muted focus:border-accent">
+            </div>
             <div id="messages" class="scrollbar-thin flex-1 space-y-5 overflow-y-auto px-6 py-6"></div>
             <form id="message-form" class="px-6 pb-6">
+              <div id="reply-preview" class="mb-2 hidden items-center justify-between rounded-lg border-l-2 border-accent bg-panel px-3 py-2 text-xs">
+                <span id="reply-preview-text" class="min-w-0 truncate text-muted"></span>
+                <button id="reply-cancel" type="button" class="ml-3 text-muted hover:text-white" aria-label="Yanıtı iptal et">✕</button>
+              </div>
               <div class="flex items-center gap-3 rounded-xl border border-white/5 bg-panel px-4 py-2 focus-within:border-white/15">
                 <label for="file-input" title="Dosya ekle" class="cursor-pointer rounded-lg px-2 py-1 text-lg text-muted hover:bg-elevated hover:text-white">＋</label>
                 <input id="file-input" type="file" class="hidden">
@@ -125,6 +160,10 @@
                 <button aria-label="Mesaj gönder" class="grid h-9 w-9 place-items-center rounded-lg bg-accent text-lg hover:bg-violet-500" type="submit">↑</button>
               </div>
               <p id="file-name" class="mt-1 truncate px-2 text-xs text-muted"></p>
+              <div id="upload-progress-wrap" class="hidden mt-2 px-2" role="status" aria-live="polite">
+                <div class="mb-1 flex justify-between text-[11px] text-muted"><span id="upload-progress-label">Dosya hazırlanıyor</span><span id="upload-progress-value">0%</span></div>
+                <div class="h-1.5 overflow-hidden rounded-full bg-elevated"><div id="upload-progress-bar" class="h-full rounded-full bg-accent transition-all"></div></div>
+              </div>
             </form>
           </div>
 
@@ -158,6 +197,7 @@
           <input id="team-name-input" required minlength="2" maxlength="40" class="w-full rounded-lg border border-white/10 bg-ink px-3 py-2 outline-none focus:border-accent">
           <label class="block text-sm text-muted" for="new-team-password">Yeni takım şifresi (boş bırakılırsa değişmez)</label>
           <input id="new-team-password" type="password" minlength="4" maxlength="64" autocomplete="new-password" class="w-full rounded-lg border border-white/10 bg-ink px-3 py-2 outline-none focus:border-accent">
+          <label class="flex items-center gap-2 text-sm text-muted"><input id="allow-member-channels" type="checkbox" class="accent-violet-500"> Üyeler geçici grup oluşturabilsin</label>
           <button class="rounded-lg bg-accent px-4 py-2 text-sm font-semibold hover:bg-violet-500">Ayarları kaydet</button>
         </form>
         <form id="channel-form" class="mb-7 space-y-3 border-t border-white/5 pt-5">
@@ -169,6 +209,7 @@
               <option value="voice">Sesli/görüntülü grup</option>
             </select>
           </div>
+          <input id="new-channel-topic" maxlength="120" placeholder="Grup açıklaması / konusu (isteğe bağlı)" class="w-full rounded-lg border border-white/10 bg-ink px-3 py-2 outline-none focus:border-accent">
           <button class="rounded-lg bg-elevated px-4 py-2 text-sm font-semibold hover:bg-[#343946]">Grup ekle</button>
           <p class="text-xs text-muted">Grupları silmek için sol menüdeki × düğmesini kullan.</p>
         </form>
@@ -194,5 +235,38 @@
         </form>
       </div>
     </section>
+
+    <section id="spin-panel" class="fixed inset-0 z-30 hidden flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true" aria-labelledby="spin-title">
+      <div class="w-full max-w-sm rounded-2xl border border-white/10 bg-panel p-6 text-center shadow-2xl">
+        <div class="mb-5 flex items-center justify-between">
+          <h2 id="spin-title" class="text-xl font-bold">Haftalık Şans Çarkı</h2>
+          <button id="spin-close" class="rounded-lg px-3 py-2 text-muted hover:bg-elevated" aria-label="Kapat">✕</button>
+        </div>
+        <div id="spin-wheel" class="mx-auto mb-5 grid h-40 w-40 place-items-center rounded-full border-8 border-violet-400/40 bg-[conic-gradient(#7c6cf2,#d946ef,#22d3ee,#f59e0b,#7c6cf2)] shadow-xl">
+          <span class="grid h-24 w-24 place-items-center rounded-full bg-panel text-2xl font-bold">FLL ✦</span>
+        </div>
+        <p id="spin-result" class="mb-4 min-h-10 text-sm text-muted">Her hafta bir kez çevir, takım ruhuna ödül kat!</p>
+        <button id="spin-button" class="w-full rounded-xl bg-accent px-4 py-3 font-semibold hover:bg-violet-500">Çarkı çevir</button>
+      </div>
+    </section>
+
+    <section id="member-group-panel" class="fixed inset-0 z-20 hidden flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-labelledby="member-group-title">
+      <div class="w-full max-w-md rounded-2xl border border-white/10 bg-panel p-6 shadow-2xl">
+        <div class="mb-5 flex items-center justify-between">
+          <h2 id="member-group-title" class="text-xl font-bold">Geçici grup oluştur</h2>
+          <button id="member-group-close" class="rounded-lg px-3 py-2 text-muted hover:bg-elevated" aria-label="Kapat">✕</button>
+        </div>
+        <form id="member-channel-form" class="space-y-3">
+          <input id="member-channel-name" required minlength="2" maxlength="32" placeholder="Grup adı" class="w-full rounded-lg border border-white/10 bg-ink px-3 py-2 outline-none focus:border-accent">
+          <input id="member-channel-topic" maxlength="120" placeholder="Grup açıklaması / konusu (isteğe bağlı)" class="w-full rounded-lg border border-white/10 bg-ink px-3 py-2 outline-none focus:border-accent">
+          <select id="member-channel-type" class="w-full rounded-lg border border-white/10 bg-ink px-3 py-2">
+            <option value="text">Yazı grubu</option>
+            <option value="voice">Sesli/görüntülü grup</option>
+          </select>
+          <button class="w-full rounded-lg bg-accent px-4 py-2 font-semibold hover:bg-violet-500">Grubu oluştur</button>
+        </form>
+      </div>
+    </section>
+    <div id="toast" class="fixed bottom-5 right-5 z-40 hidden max-w-sm rounded-xl border border-white/10 bg-elevated px-4 py-3 text-sm shadow-xl" role="status" aria-live="polite"></div>
   </body>
 </html>

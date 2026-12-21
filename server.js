@@ -18,7 +18,7 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { maxHttpBufferSize: 5 * 1024 * 1024 });
+const io = new Server(server, { maxHttpBufferSize: 8 * 1024 * 1024 });
 const peerServer = ExpressPeerServer(server, {
   path: '/',
   allow_discovery: false
@@ -45,6 +45,7 @@ const pendingAccounts = new Set();
 let teamName = process.env.TEAM_NAME || 'FLL Team';
 let teamPassword = process.env.ROOM_PASSWORD || '1234';
 let attachmentBytes = 0;
+let allowMemberChannels = false;
 
 function normalizeUsername(username) {
   return username.toLocaleLowerCase('en-US');
@@ -87,28 +88,114 @@ async function passwordMatches(password, credential) {
 }
 
 function publicChannels() {
-  return [...channels.values()].map(({ id, name, type, fixed }) => ({ id, name, type, fixed }));
+  return [...channels.values()].map(({ id, name, type, fixed, topic, creator }) => ({
+    id, name, type, fixed, topic: topic || '', creator: creator || ''
+  }));
 }
 
 function publicUsers() {
-  return [...onlineUsers.values()].map(({ username, peerId, callRoom, isAdmin }) => ({
+  return [...onlineUsers.values()].map(({ username, peerId, callRoom, isAdmin, badge }) => ({
     username,
     peerId,
     callRoom,
-    isAdmin
+    isAdmin,
+    badge: badge || ''
   }));
+}
+
+function emitStats() {
+  const messageCount = messageIndex.size;
+  io.emit('system:stats', {
+    messages: {
+      used: messageCount,
+      limit: TOTAL_MESSAGE_LIMIT,
+      remaining: TOTAL_MESSAGE_LIMIT - messageCount
+    },
+    attachments: {
+      usedBytes: attachmentBytes,
+      limitBytes: ATTACHMENT_MEMORY_LIMIT,
+      remainingBytes: Math.max(0, ATTACHMENT_MEMORY_LIMIT - attachmentBytes),
+      fileLimitBytes: ATTACHMENT_LIMIT
+    },
+    users: { online: onlineUsers.size, limit: MAX_USERS },
+    accounts: { used: accounts.size, limit: MAX_ACCOUNTS },
+    channels: { used: channels.size, limit: MAX_CHANNELS },
+    historyLimit: HISTORY_LIMIT
+  });
 }
 
 function emitUserList() {
   io.emit('users:update', publicUsers());
+  emitStats();
 }
 
 function emitTeamSettings() {
-  io.emit('team:update', { name: teamName });
+  io.emit('team:update', { name: teamName, allowMemberChannels });
+}
+
+function createChannel(socket, payload, callback) {
+  const name = typeof payload.name === 'string' ? payload.name.trim() : '';
+  const type = payload.type;
+  const topic = typeof payload.topic === 'string' ? payload.topic.trim() : '';
+  if (name.length < 2 || name.length > 32 || !['text', 'voice'].includes(type)) {
+    return callback({ ok: false, error: 'Kanal adı 2-32 karakter olmalı ve tür seçilmeli.' });
+  }
+  if (topic.length > 120) {
+    return callback({ ok: false, error: 'Grup konusu en fazla 120 karakter olabilir.' });
+  }
+  if (channels.size >= MAX_CHANNELS) return callback({ ok: false, error: 'En fazla 30 kanal oluşturulabilir.' });
+  if ([...channels.values()].some((channel) => channel.name.toLocaleLowerCase('tr') === name.toLocaleLowerCase('tr'))) {
+    return callback({ ok: false, error: 'Bu adda bir kanal zaten var.' });
+  }
+  const channel = {
+    id: `group-${crypto.randomUUID()}`,
+    name,
+    type,
+    topic,
+    creator: socket.data.account.username,
+    fixed: false
+  };
+  channels.set(channel.id, channel);
+  histories.set(channel.id, []);
+  io.emit('channels:update', publicChannels());
+  emitStats();
+  callback({ ok: true, channel: publicChannels().find(({ id }) => id === channel.id) });
+}
+
+function deleteChannel(socket, channelId, callback) {
+  const account = socket.data.account;
+  if (!account) return callback({ ok: false, error: 'Giriş yapmanız gerekiyor.' });
+  const channel = channels.get(channelId);
+  const ownsChannel = channel?.creator
+    && normalizeUsername(channel.creator) === normalizeUsername(account.username);
+  if (!channel || channel.fixed || (!account.isAdmin && !ownsChannel)) {
+    return callback({ ok: false, error: 'Bu grubu silme izniniz yok.' });
+  }
+  for (const [socketId, user] of onlineUsers) {
+    const participant = io.sockets.sockets.get(socketId);
+    if (participant?.data.callRoom === channelId) {
+      participant.to(callRoomName(channelId)).emit('call:participant-left', { username: user.username });
+      participant.leave(callRoomName(channelId));
+      participant.data.callRoom = null;
+      user.callRoom = null;
+    }
+    if (participant?.rooms.has(channelId)) {
+      participant.leave(channelId);
+      participant.join('general');
+      participant.data.activeChannel = 'general';
+      participant.emit('channel:deleted', { id: channelId, name: channel.name });
+    }
+  }
+  channels.delete(channelId);
+  cleanHistory(channelId);
+  io.emit('channels:update', publicChannels());
+  emitStats();
+  emitUserList();
+  callback({ ok: true });
 }
 
 function isAuthorizedForChannel(socket, channel) {
-  return channel === 'general'
+  return (channel === 'general' && socket.rooms.has(channel))
     || (channels.has(channel) && socket.rooms.has(channel))
     || (privateChannels.has(channel)
       && isPrivateChannelForUser(channel, socket.data.account.username)
@@ -148,6 +235,22 @@ function storeMessage(channel, message) {
     if (!messageOrder.length) break;
     removeMessage(messageOrder[0]);
   }
+}
+
+function postSystemMessage(text) {
+  const message = {
+    id: crypto.randomUUID(),
+    username: 'Sistem',
+    isAdmin: false,
+    system: true,
+    text,
+    files: [],
+    reactions: {},
+    timestamp: Date.now()
+  };
+  storeMessage('general', message);
+  io.to('general').emit('chat:message', { channel: 'general', message });
+  emitStats();
 }
 
 function cleanHistory(channel) {
@@ -219,7 +322,7 @@ io.on('connection', (socket) => {
               return callback({ ok: false, error: 'Bu takım için en fazla 32 üye hesabı oluşturulabilir.' });
             }
             const credential = await hashPassword(password);
-            account = { username, credential };
+            account = { username, credential, lastSpinAt: 0, bonusAttachments: 0, badge: '' };
             accounts.set(normalized, account);
           }
           socket.data.account = { username: account.username, isAdmin: false };
@@ -229,24 +332,40 @@ io.on('connection', (socket) => {
       }
 
       const account = socket.data.account;
+      if (!account.isAdmin) {
+        const record = accounts.get(normalizeUsername(account.username));
+        account.badge = record.badge || '';
+      }
       onlineUsers.set(socket.id, {
         username: account.username,
         isAdmin: account.isAdmin,
+        badge: account.badge || '',
         peerId: null,
         callRoom: null
       });
       usernameToSocket.set(normalizeUsername(account.username), socket.id);
       socket.join('general');
+      socket.data.activeChannel = 'general';
       callback({
         ok: true,
         username: account.username,
         isAdmin: account.isAdmin,
         teamName,
-        channels: publicChannels()
+        channels: publicChannels(),
+        allowMemberChannels
       });
       emitTeamSettings();
       emitUserList();
       await sendHistory(socket, 'general');
+      if (!account.isAdmin) {
+        const record = accounts.get(normalizeUsername(account.username));
+        const nextSpinAt = record.lastSpinAt ? record.lastSpinAt + 7 * 24 * 60 * 60 * 1000 : 0;
+        socket.emit('spin:status', { available: Date.now() >= nextSpinAt, nextSpinAt });
+        socket.emit('account:perks', {
+          bonusAttachments: record.bonusAttachments || 0,
+          badge: record.badge || ''
+        });
+      }
       if (account.isAdmin) {
         socket.emit('accounts:update', [...accounts.values()].map(({ username: name }) => name));
       }
@@ -271,27 +390,46 @@ io.on('connection', (socket) => {
 
   socket.on('channel:join', async (channel) => {
     if (!socket.data.account || !channels.has(channel)) return;
+    const previousChannel = socket.data.activeChannel;
+    if (previousChannel && previousChannel !== channel) socket.leave(previousChannel);
     socket.join(channel);
+    socket.data.activeChannel = channel;
     await sendHistory(socket, channel);
   });
 
-  socket.on('chat:send', (payload = {}) => {
+  socket.on('chat:send', (payload = {}, callback = () => {}) => {
     const account = socket.data.account;
     const { channel, text } = payload;
-    if (!account || !isAuthorizedForChannel(socket, channel)) return;
-    if (typeof text !== 'string') return;
+    if (!account || !isAuthorizedForChannel(socket, channel)) {
+      return callback({ ok: false, error: 'Bu kanala mesaj gönderme izniniz yok.' });
+    }
+    if (typeof text !== 'string') return callback({ ok: false, error: 'Mesaj biçimi geçersiz.' });
     const content = text.trim();
-    if (!content && !Array.isArray(payload.files)) return;
-    if (content.length > MAX_MESSAGE_LENGTH) return;
+    if (!content && !Array.isArray(payload.files)) return callback({ ok: false, error: 'Boş mesaj gönderilemez.' });
+    if (content.length > MAX_MESSAGE_LENGTH) return callback({ ok: false, error: 'Mesaj en fazla 2000 karakter olabilir.' });
 
     const files = [];
+    let consumesBonus = false;
     if (Array.isArray(payload.files)) {
-      if (payload.files.length > 1) return;
+      if (payload.files.length > 1) return callback({ ok: false, error: 'Tek seferde bir dosya gönderebilirsiniz.' });
       for (const file of payload.files) {
         if (!file || typeof file.name !== 'string' || typeof file.data !== 'string'
-          || typeof file.type !== 'string' || !/^[\w+/]*={0,2}$/.test(file.data)) return;
+          || typeof file.type !== 'string' || !/^[\w+/]*={0,2}$/.test(file.data)) {
+          return callback({ ok: false, error: 'Dosya biçimi geçersiz.' });
+        }
         const size = Buffer.from(file.data, 'base64').length;
-        if (!size || size > ATTACHMENT_LIMIT || Buffer.byteLength(file.data) > 4.1 * 1024 * 1024) return;
+        const record = account.isAdmin ? null : accounts.get(normalizeUsername(account.username));
+        const bonusAvailable = Boolean(record?.bonusAttachments);
+        const maxFileSize = bonusAvailable ? 5 * 1024 * 1024 : ATTACHMENT_LIMIT;
+        if (!size || size > maxFileSize || Buffer.byteLength(file.data) > 7 * 1024 * 1024) {
+          return callback({
+            ok: false,
+            error: bonusAvailable
+              ? 'Tek seferlik dosya hakkı en fazla 5 MB olabilir.'
+              : 'Tek seferde en fazla 3 MB dosya paylaşabilirsiniz.'
+          });
+        }
+        if (size > ATTACHMENT_LIMIT) consumesBonus = true;
         files.push({
           name: path.basename(file.name).slice(0, 180) || 'dosya',
           type: file.type.slice(0, 120) || 'application/octet-stream',
@@ -300,17 +438,42 @@ io.on('connection', (socket) => {
         });
       }
     }
-    if (!content && files.length === 0) return;
+    if (!content && files.length === 0) return callback({ ok: false, error: 'Boş mesaj gönderilemez.' });
+    let replyTo = null;
+    if (payload.replyTo) {
+      const replyEntry = messageIndex.get(payload.replyTo);
+      if (!replyEntry || replyEntry.channel !== channel) {
+        return callback({ ok: false, error: 'Yanıtlanan mesaj artık bulunamıyor.' });
+      }
+      replyTo = {
+        id: replyEntry.message.id,
+        username: replyEntry.message.username,
+        text: replyEntry.message.text.slice(0, 180)
+      };
+    }
     const message = {
       id: crypto.randomUUID(),
       username: account.username,
       isAdmin: account.isAdmin,
+      badge: account.badge || '',
       text: content,
       files,
+      replyTo,
+      reactions: {},
       timestamp: Date.now()
     };
+    if (consumesBonus) {
+      const record = accounts.get(normalizeUsername(account.username));
+      record.bonusAttachments -= 1;
+      socket.emit('account:perks', {
+        bonusAttachments: record.bonusAttachments || 0,
+        badge: record.badge || ''
+      });
+    }
     storeMessage(channel, message);
     io.to(channel).emit('chat:message', { channel, message });
+    emitStats();
+    callback({ ok: true });
   });
 
   socket.on('chat:message:delete', ({ channel, id } = {}) => {
@@ -319,6 +482,69 @@ io.on('connection', (socket) => {
     if (!account || !entry || entry.channel !== channel || !isAuthorizedForChannel(socket, channel)) return;
     if (!account.isAdmin && entry.message.username !== account.username) return;
     removeMessage(id);
+    emitStats();
+  });
+
+  socket.on('chat:message:reaction', ({ channel, id, emoji } = {}) => {
+    const account = socket.data.account;
+    const entry = messageIndex.get(id);
+    if (!account || !entry || entry.channel !== channel || !isAuthorizedForChannel(socket, channel)
+      || !['👍', '❤️', '🚀', '😂'].includes(emoji) || entry.message.system) return;
+    entry.message.reactions ||= {};
+    const reactors = new Set(entry.message.reactions[emoji] || []);
+    if (reactors.has(account.username)) reactors.delete(account.username);
+    else reactors.add(account.username);
+    if (reactors.size) entry.message.reactions[emoji] = [...reactors];
+    else delete entry.message.reactions[emoji];
+    io.to(channel).emit('chat:reaction:update', {
+      channel, id, reactions: entry.message.reactions
+    });
+  });
+
+  socket.on('weekly:spin', (callback = () => {}) => {
+    const account = socket.data.account;
+    if (!account || account.isAdmin) return callback({ ok: false, error: 'Şans çarkı üye hesaplarına açıktır.' });
+    const record = accounts.get(normalizeUsername(account.username));
+    if (!record) return callback({ ok: false, error: 'Üye hesabı bulunamadı.' });
+    const cooldown = 7 * 24 * 60 * 60 * 1000;
+    const nextSpinAt = (record.lastSpinAt || 0) + cooldown;
+    if (Date.now() < nextSpinAt) {
+      return callback({ ok: false, error: 'Bu haftaki hakkınızı kullandınız.', nextSpinAt });
+    }
+
+    const prizes = [
+      { type: 'attachment', label: 'Tek seferlik 5 MB dosya gönderme hakkı' },
+      { type: 'gold', label: 'Özel Altın isim rozeti' },
+      { type: 'neon', label: 'Özel Neon isim rozeti' },
+      { type: 'confetti', label: 'Takım Konfetisi Kutlaması' },
+      { type: 'quote', label: 'Sürpriz FLL motivasyon sözü' },
+      { type: 'empty', label: 'Boş / Haftaya tekrar dene' }
+    ];
+    const reward = prizes[crypto.randomInt(prizes.length)];
+    record.lastSpinAt = Date.now();
+    if (reward.type === 'attachment') record.bonusAttachments = (record.bonusAttachments || 0) + 1;
+    if (reward.type === 'gold' || reward.type === 'neon') {
+      record.badge = reward.type;
+      account.badge = reward.type;
+      const onlineUser = onlineUsers.get(socket.id);
+      if (onlineUser) onlineUser.badge = reward.type;
+      emitUserList();
+    }
+    socket.emit('account:perks', {
+      bonusAttachments: record.bonusAttachments || 0,
+      badge: record.badge || ''
+    });
+
+    const quotes = [
+      'Her başarılı robot, küçük denemelerin ve büyük takım ruhunun eseridir!',
+      'FLL’de en iyi çözüm, birlikte düşününce ortaya çıkar.',
+      'Hata yapmak, robotunu bir sonraki göreve hazırlamaktır. Denemeye devam!',
+      'Bir takım, her üyesinin fikriyle güçlenir. Harika iş çıkarıyorsunuz!'
+    ];
+    const detail = reward.type === 'quote' ? ` ${quotes[crypto.randomInt(quotes.length)]}` : '';
+    postSystemMessage(`${account.username} haftalık şans çarkını çevirdi: ${reward.label}.${detail}`);
+    if (reward.type === 'confetti') io.emit('weekly:celebrate', { username: account.username });
+    callback({ ok: true, reward, nextSpinAt: record.lastSpinAt + cooldown });
   });
 
   socket.on('private:open', (targetUsername) => {
@@ -329,6 +555,8 @@ io.on('connection', (socket) => {
     const target = onlineUsers.get(targetSocketId);
     if (!target) return;
     const channel = privateChannel(account.username, target.username);
+    if (socket.data.activeChannel) socket.leave(socket.data.activeChannel);
+    socket.data.activeChannel = null;
     privateChannels.add(channel);
     socket.data.privateThreads ??= new Set();
     socket.data.privateThreads.add(channel);
@@ -418,49 +646,25 @@ io.on('connection', (socket) => {
     }
     teamName = name;
     if (password) teamPassword = password;
+    allowMemberChannels = payload.allowMemberChannels === true;
     emitTeamSettings();
     callback({ ok: true });
   });
 
   socket.on('admin:channel:create', (payload = {}, callback = () => {}) => {
     if (!socket.data.account?.isAdmin) return callback({ ok: false, error: 'Yönetici izni gerekli.' });
-    const name = typeof payload.name === 'string' ? payload.name.trim() : '';
-    const type = payload.type;
-    if (name.length < 2 || name.length > 32 || !['text', 'voice'].includes(type)) {
-      return callback({ ok: false, error: 'Kanal adı 2-32 karakter olmalı ve tür seçilmeli.' });
+    createChannel(socket, payload, callback);
+  });
+
+  socket.on('channel:create', (payload = {}, callback = () => {}) => {
+    if (!socket.data.account || socket.data.account.isAdmin || !allowMemberChannels) {
+      return callback({ ok: false, error: 'Üyelerin geçici grup oluşturmasına izin verilmiyor.' });
     }
-    if (channels.size >= MAX_CHANNELS) return callback({ ok: false, error: 'En fazla 30 kanal oluşturulabilir.' });
-    if ([...channels.values()].some((channel) => channel.name.toLocaleLowerCase('tr') === name.toLocaleLowerCase('tr'))) {
-      return callback({ ok: false, error: 'Bu adda bir kanal zaten var.' });
-    }
-    const channel = { id: `group-${crypto.randomUUID()}`, name, type, fixed: false };
-    channels.set(channel.id, channel);
-    histories.set(channel.id, []);
-    socket.join(channel.id);
-    io.emit('channels:update', publicChannels());
-    callback({ ok: true });
+    createChannel(socket, payload, callback);
   });
 
   socket.on('admin:channel:delete', (channelId, callback = () => {}) => {
-    if (!socket.data.account?.isAdmin) return callback({ ok: false, error: 'Yönetici izni gerekli.' });
-    const channel = channels.get(channelId);
-    if (!channel || channel.fixed) return callback({ ok: false, error: 'Bu kanal silinemez.' });
-    for (const [socketId, user] of onlineUsers) {
-      const participant = io.sockets.sockets.get(socketId);
-      if (participant?.data.callRoom === channelId) {
-        participant.to(callRoomName(channelId)).emit('call:participant-left', { username: user.username });
-        participant.leave(callRoomName(channelId));
-        participant.data.callRoom = null;
-        user.callRoom = null;
-      }
-      participant?.leave(channelId);
-    }
-    channels.delete(channelId);
-    cleanHistory(channelId);
-    io.emit('channels:update', publicChannels());
-    io.emit('channel:deleted', { id: channelId });
-    emitUserList();
-    callback({ ok: true });
+    deleteChannel(socket, channelId, callback);
   });
 
   socket.on('admin:accounts:request', () => {

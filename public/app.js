@@ -23,6 +23,13 @@
   let activeChannel = 'general';
   let activeCallRoom = null;
   let activePrivateUser = null;
+  let allowMemberChannels = false;
+  let replyTarget = null;
+  let bonusAttachments = 0;
+  let spinNextAt = 0;
+  let spinInProgress = false;
+  let sendingMessage = false;
+  let toastTimer;
   let localVideoEnabled = true;
   let localAudioEnabled = true;
   const users = new Map();
@@ -31,6 +38,7 @@
   const mediaElements = new Map();
   const callUsernames = new Map();
   const channelMap = new Map();
+  const messageData = new Map();
 
   function showLoginError(message) {
     loginError.textContent = message || '';
@@ -38,6 +46,7 @@
 
   function clearMessages() {
     messageList.replaceChildren();
+    messageData.clear();
   }
 
   function formatBytes(bytes) {
@@ -46,19 +55,83 @@
       : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
+  function showToast(message) {
+    const toast = $('#toast');
+    toast.textContent = message;
+    toast.classList.remove('hidden', 'toast-in');
+    void toast.offsetWidth;
+    toast.classList.add('toast-in');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => toast.classList.add('hidden'), 4200);
+  }
+
+  function celebrateTeam(username) {
+    showToast(`🎉 ${username} takım için konfeti kazandı! 🎉`);
+    const layer = document.createElement('div');
+    layer.className = 'pointer-events-none fixed inset-0 z-30 overflow-hidden';
+    const colors = ['#7c6cf2', '#d946ef', '#22d3ee', '#f59e0b', '#34d399'];
+    for (let index = 0; index < 36; index += 1) {
+      const piece = document.createElement('span');
+      piece.className = 'confetti-piece';
+      piece.style.left = `${Math.random() * 100}%`;
+      piece.style.backgroundColor = colors[index % colors.length];
+      piece.style.animationDelay = `${Math.random() * 0.7}s`;
+      layer.append(piece);
+    }
+    document.body.append(layer);
+    window.setTimeout(() => layer.remove(), 3400);
+  }
+
+  function setConnectionStatus(connected) {
+    const indicator = document.createElement('span');
+    indicator.className = `h-2 w-2 rounded-full ${connected ? 'bg-emerald-400' : 'bg-rose-400'}`;
+    const status = $('#connection-status');
+    status.replaceChildren(indicator, document.createTextNode(connected ? 'Bağlı' : 'Bağlantı kesildi'));
+    status.classList.toggle('text-emerald-400', connected);
+    status.classList.toggle('text-rose-400', !connected);
+  }
+
+  function applyMessageFilter() {
+    const query = $('#message-search').value.trim().toLocaleLowerCase('tr');
+    [...messageList.children].forEach((article) => {
+      article.classList.toggle('hidden', query && !article.dataset.searchText.includes(query));
+    });
+  }
+
+  function renderReactions(container, message, channel) {
+    container.replaceChildren();
+    for (const emoji of ['👍', '❤️', '🚀', '😂']) {
+      const reactors = message.reactions?.[emoji] || [];
+      const button = document.createElement('button');
+      button.className = `rounded-md px-1.5 py-0.5 text-xs hover:bg-elevated ${reactors.includes(currentUsername) ? 'bg-violet-500/20 text-violet-300' : 'text-muted'}`;
+      button.textContent = `${emoji}${reactors.length ? ` ${reactors.length}` : ''}`;
+      button.setAttribute('aria-label', `${emoji} tepkisi, ${reactors.length} kişi`);
+      button.addEventListener('click', () => {
+        socket.emit('chat:message:reaction', { channel, id: message.id, emoji });
+      });
+      container.append(button);
+    }
+  }
+
   function renderMessage(message, channel) {
     const article = document.createElement('article');
-    article.className = 'flex gap-3';
+    article.className = `flex gap-3 ${message.system ? 'rounded-xl border border-violet-400/10 bg-panel/40 p-3' : ''}`;
     article.dataset.messageId = message.id;
+    article.dataset.searchText = [message.username, message.text, ...(message.files || []).map((file) => file.name)]
+      .join(' ')
+      .toLocaleLowerCase('tr');
+    messageData.set(message.id, message);
     const avatar = document.createElement('div');
     avatar.className = 'grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#394064] text-sm font-semibold';
-    avatar.textContent = message.username.slice(0, 1).toUpperCase();
+    avatar.textContent = message.system ? '✦' : message.username.slice(0, 1).toUpperCase();
     const body = document.createElement('div');
     body.className = 'min-w-0 flex-1';
     const meta = document.createElement('div');
     meta.className = 'mb-1 flex items-baseline gap-2';
     const name = document.createElement('span');
     name.className = 'text-sm font-semibold';
+    if (message.badge === 'gold') name.classList.add('text-amber-300');
+    if (message.badge === 'neon') name.classList.add('text-cyan-300');
     name.textContent = message.username;
     const time = document.createElement('time');
     time.className = 'text-xs text-muted';
@@ -70,6 +143,19 @@
     meta.append(name, time);
     body.append(meta);
 
+    if (message.replyTo) {
+      const quote = document.createElement('div');
+      quote.className = 'mb-2 border-l-2 border-violet-400/60 pl-2 text-xs text-muted';
+      const quoteAuthor = document.createElement('span');
+      quoteAuthor.className = 'font-semibold text-slate-300';
+      quoteAuthor.textContent = message.replyTo.username;
+      const quoteText = document.createElement('p');
+      quoteText.className = 'truncate';
+      quoteText.textContent = message.replyTo.text || 'Ek dosya / mesaj';
+      quote.append(quoteAuthor, quoteText);
+      body.append(quote);
+    }
+
     if (message.text) {
       const text = document.createElement('p');
       text.className = 'whitespace-pre-wrap break-words text-sm leading-6 text-slate-300';
@@ -79,14 +165,46 @@
 
     for (const file of message.files || []) {
       const link = document.createElement('a');
-      link.className = 'mt-2 inline-flex max-w-full items-center gap-2 rounded-lg border border-white/10 bg-panel px-3 py-2 text-sm text-violet-300 hover:bg-elevated';
-      link.href = `data:${file.type};base64,${file.data}`;
+      const imageType = ['image/png', 'image/jpeg', 'image/webp'].includes(file.type);
+      link.className = `mt-2 flex max-w-sm ${imageType ? 'flex-col items-start' : 'items-center'} gap-2 rounded-lg border border-white/10 bg-panel px-3 py-2 text-sm text-violet-300 hover:bg-elevated`;
+      link.href = `data:${imageType ? file.type : 'application/octet-stream'};base64,${file.data}`;
       link.download = file.name;
-      link.textContent = `↓ ${file.name} · ${formatBytes(file.size)}`;
+      if (imageType) {
+        const preview = document.createElement('img');
+        preview.className = 'max-h-64 max-w-full rounded-md object-contain';
+        preview.src = `data:${file.type};base64,${file.data}`;
+        preview.alt = file.name;
+        const caption = document.createElement('span');
+        caption.textContent = `↓ ${file.name} · ${formatBytes(file.size)}`;
+        link.append(preview, caption);
+      } else {
+        link.textContent = `↓ ${file.name} · ${formatBytes(file.size)}`;
+      }
       body.append(link);
     }
 
-    if (isAdmin || message.username === currentUsername) {
+    if (!message.system) {
+      const actions = document.createElement('div');
+      actions.className = 'mt-2 flex flex-wrap items-center gap-1';
+      const reactions = document.createElement('div');
+      reactions.className = 'flex flex-wrap gap-1';
+      renderReactions(reactions, message, channel);
+      actions.append(reactions);
+      const replyButton = document.createElement('button');
+      replyButton.className = 'ml-1 rounded-md px-2 py-1 text-xs text-muted hover:bg-elevated hover:text-white';
+      replyButton.textContent = 'Yanıtla';
+      replyButton.addEventListener('click', () => {
+        replyTarget = { id: message.id, username: message.username, text: message.text || 'Dosya' };
+        $('#reply-preview-text').textContent = `${replyTarget.username}: ${replyTarget.text}`;
+        $('#reply-preview').classList.remove('hidden');
+        $('#reply-preview').classList.add('flex');
+        $('#message-input').focus();
+      });
+      actions.append(replyButton);
+      body.append(actions);
+    }
+
+    if (!message.system && (isAdmin || message.username === currentUsername)) {
       const removeButton = document.createElement('button');
       removeButton.className = 'mt-2 text-xs text-muted hover:text-rose-400';
       removeButton.textContent = 'Mesajı sil';
@@ -97,7 +215,35 @@
     }
     article.append(avatar, body);
     messageList.append(article);
+    applyMessageFilter();
     messageList.scrollTop = messageList.scrollHeight;
+  }
+
+  function renderStats(stats) {
+    if (!stats) return;
+    const setBar = (valueId, barId, label, used, limit) => {
+      $(`#${valueId}`).textContent = label;
+      $(`#${barId}`).style.width = `${Math.min(100, Math.max(0, (used / limit) * 100))}%`;
+    };
+    setBar('stats-messages', 'stats-messages-bar',
+      `${stats.messages.remaining} / ${stats.messages.limit}`, stats.messages.used, stats.messages.limit);
+    const remainingMb = stats.attachments.remainingBytes / (1024 * 1024);
+    setBar('stats-storage', 'stats-storage-bar',
+      `${remainingMb.toFixed(1)} MB`, stats.attachments.usedBytes, stats.attachments.limitBytes);
+    setBar('stats-users', 'stats-users-bar',
+      `${stats.users.online} / ${stats.users.limit}`, stats.users.online, stats.users.limit);
+    setBar('stats-channels', 'stats-channels-bar',
+      `${stats.channels.used} / ${stats.channels.limit}`, stats.channels.used, stats.channels.limit);
+  }
+
+  function updateSpinStatus({ available, nextSpinAt }) {
+    spinNextAt = nextSpinAt || 0;
+    $('#spin-button').disabled = !available;
+    $('#spin-button').classList.toggle('opacity-50', !available);
+    $('#spin-button').textContent = available ? 'Çarkı çevir' : 'Haftaya tekrar dene';
+    if (!available) {
+      $('#spin-result').textContent = `Yeni hakkınız: ${new Date(spinNextAt).toLocaleDateString('tr-TR')}`;
+    }
   }
 
   function privateChannelId(first, second) {
@@ -108,8 +254,14 @@
     if (activeCallRoom) leaveCall();
     activeChannel = channel;
     activePrivateUser = privateUser;
+    replyTarget = null;
+    $('#reply-preview').classList.add('hidden');
+    $('#reply-preview').classList.remove('flex');
+    $('#message-search').value = '';
     $('#channel-title').textContent = title;
-    $('#channel-subtitle').textContent = privateUser ? 'Özel mesaj' : 'Takım sohbeti';
+    $('#channel-subtitle').textContent = privateUser
+      ? 'Özel mesaj'
+      : (channelMap.get(channel)?.topic || 'Takım sohbeti');
     $('#header-icon').textContent = privateUser ? '@' : (channelMap.get(channel)?.type === 'voice' ? '◖' : '#');
     $('#message-input').placeholder = `${title} kanalına mesaj gönder`;
     $('#direct-call-controls').classList.toggle('hidden', !privateUser);
@@ -134,6 +286,7 @@
     for (const channel of channels) {
       const button = document.createElement('button');
       button.className = 'channel-btn mb-1 flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-300 transition hover:bg-elevated';
+      button.title = channel.topic || channel.name;
       const icon = document.createElement('span');
       icon.className = 'text-lg text-muted';
       icon.textContent = channel.type === 'voice' ? '◖' : '#';
@@ -141,7 +294,8 @@
       label.className = 'min-w-0 flex-1 truncate';
       label.textContent = channel.name;
       button.append(icon, label);
-      if (isAdmin && channel.id !== 'general' && !channel.fixed) {
+      const ownsChannel = channel.creator?.toLocaleLowerCase('en-US') === currentUsername.toLocaleLowerCase('en-US');
+      if ((isAdmin || ownsChannel) && channel.id !== 'general' && !channel.fixed) {
         const remove = document.createElement('span');
         remove.className = 'text-xs text-muted hover:text-rose-400';
         remove.textContent = '×';
@@ -155,6 +309,7 @@
       button.addEventListener('click', () => openChannel(channel.id, channel.name));
       (channel.type === 'voice' ? voiceList : textList).append(button);
     }
+    $('#member-group-open').classList.toggle('hidden', isAdmin || !allowMemberChannels);
     if (!channelMap.has(activeChannel)) openChannel('general', channelMap.get('general')?.name || 'Genel Sohbet');
   }
 
@@ -302,7 +457,9 @@
       info.className = 'min-w-0 flex-1';
       const name = document.createElement('span');
       name.className = 'block truncate text-sm text-slate-300';
-      name.textContent = `${user.username}${user.isAdmin ? ' · yönetici' : ''}`;
+      name.textContent = `${user.username}${user.isAdmin ? ' · yönetici' : ''}${user.badge === 'gold' ? ' ✦' : user.badge === 'neon' ? ' ✧' : ''}`;
+      if (user.badge === 'gold') name.classList.add('text-amber-300');
+      if (user.badge === 'neon') name.classList.add('text-cyan-300');
       const presence = document.createElement('span');
       presence.className = 'block text-[11px] text-muted';
       presence.textContent = user.callRoom ? 'Görüşmede' : 'Çevrimiçi';
@@ -347,11 +504,14 @@
     $('#admin-panel').classList.add('hidden');
     currentUsername = '';
     isAdmin = false;
+    bonusAttachments = 0;
+    $('#spin-open').classList.add('hidden');
+    $('#member-group-open').classList.add('hidden');
   }
 
   function setupSocketEvents() {
     socket.on('connect', () => {
-      $('#connection-status').innerHTML = '<span class="h-2 w-2 rounded-full bg-emerald-400"></span>Bağlı';
+      setConnectionStatus(true);
       socket.emit('auth:login', authDetails, (result) => {
         if (!result?.ok) {
           showLoginError(result?.error || 'Giriş yapılamadı.');
@@ -360,12 +520,15 @@
         }
         currentUsername = result.username;
         isAdmin = result.isAdmin;
+        allowMemberChannels = result.allowMemberChannels === true;
         $('#team-name').textContent = result.teamName;
         $('#team-name-input').value = result.teamName;
+        $('#allow-member-channels').checked = allowMemberChannels;
         $('#self-name').textContent = currentUsername;
         $('#self-avatar').textContent = currentUsername.slice(0, 1).toUpperCase();
         $('#admin-open').classList.toggle('hidden', !isAdmin);
         $('#account-open').classList.toggle('hidden', isAdmin);
+        $('#spin-open').classList.toggle('hidden', isAdmin);
         loginScreen.classList.add('hidden');
         appScreen.classList.remove('hidden');
         renderChannels(result.channels);
@@ -396,21 +559,33 @@
     });
     socket.on('connect_error', (error) => showLoginError(error.message));
     socket.on('disconnect', () => {
-      $('#connection-status').innerHTML = '<span class="h-2 w-2 rounded-full bg-rose-400"></span>Bağlantı kesildi';
+      setConnectionStatus(false);
       if (appScreen.classList.contains('hidden')) return;
       window.setTimeout(() => {
         if (!socket.connected) resetSocketState();
       }, 1000);
     });
     socket.on('users:update', renderUsers);
-    socket.on('team:update', ({ name }) => {
+    socket.on('system:stats', renderStats);
+    socket.on('spin:status', updateSpinStatus);
+    socket.on('account:perks', ({ bonusAttachments: count, badge = '' } = {}) => {
+      bonusAttachments = count || 0;
+      $('#self-name').textContent = `${currentUsername}${badge === 'gold' ? ' ✦' : badge === 'neon' ? ' ✧' : ''}`;
+      $('#self-name').classList.toggle('text-amber-300', badge === 'gold');
+      $('#self-name').classList.toggle('text-cyan-300', badge === 'neon');
+    });
+    socket.on('team:update', ({ name, allowMemberChannels: allowGroups = false }) => {
       $('#team-name').textContent = name;
       $('#team-name-input').value = name;
+      allowMemberChannels = allowGroups;
+      $('#allow-member-channels').checked = allowGroups;
+      $('#member-group-open').classList.toggle('hidden', isAdmin || !allowMemberChannels);
       document.title = `${name} · Sohbet`;
     });
     socket.on('channels:update', renderChannels);
-    socket.on('channel:deleted', ({ id }) => {
+    socket.on('channel:deleted', ({ id, name }) => {
       if (activeChannel === id) openChannel('general', channelMap.get('general')?.name || 'Genel Sohbet');
+      showToast(`#${name || 'Grup'} silindi; üyeler #general kanalına yönlendirildi.`);
     });
     socket.on('chat:history', ({ channel, messages }) => {
       if (channel !== activeChannel) return;
@@ -424,7 +599,18 @@
       if (channel !== activeChannel) return;
       const message = [...messageList.children].find((item) => item.dataset.messageId === id);
       message?.remove();
+      messageData.delete(id);
     });
+    socket.on('chat:reaction:update', ({ channel, id, reactions }) => {
+      if (channel !== activeChannel) return;
+      const message = messageData.get(id);
+      if (!message) return;
+      message.reactions = reactions;
+      const article = [...messageList.children].find((item) => item.dataset.messageId === id);
+      const reactionList = article?.querySelector('div.flex.flex-wrap.gap-1');
+      if (reactionList) renderReactions(reactionList, message, channel);
+    });
+    socket.on('weekly:celebrate', ({ username }) => celebrateTeam(username));
     socket.on('accounts:update', renderAccounts);
     socket.on('call:participants', ({ participants }) => {
       participants.forEach(({ username, peerId }) => connectToPeer(peerId, username));
@@ -500,39 +686,132 @@
     const input = $('#message-input');
     const text = input.value.trim();
     const file = $('#file-input').files[0];
-    if ((!text && !file) || !socket?.connected) return;
+    if ((!text && !file) || !socket?.connected || sendingMessage) return;
+    if (file && file.size > (bonusAttachments ? 5 : 3) * 1024 * 1024) {
+      window.alert(bonusAttachments
+        ? 'Tek seferlik dosya hakkı en fazla 5 MB olabilir.'
+        : 'Tek seferde en fazla 3 MB dosya paylaşabilirsiniz.');
+      return;
+    }
+    const channel = activeChannel;
+    const replyingTo = replyTarget?.id || null;
     const files = [];
+    sendingMessage = true;
+    const submitButton = $('#message-form button[type="submit"]');
+    submitButton.disabled = true;
     if (file) {
-      if (file.size > 3 * 1024 * 1024) {
-        window.alert('Tek seferde en fazla 3 MB dosya paylaşabilirsiniz.');
-        return;
-      }
-      let data;
-      try {
-        data = await new Promise((resolve, reject) => {
+      $('#upload-progress-wrap').classList.remove('hidden');
+      $('#upload-progress-label').textContent = 'Dosya hazırlanıyor';
+    }
+    const updateUploadProgress = (percent, label) => {
+      $('#upload-progress-value').textContent = `${percent}%`;
+      $('#upload-progress-label').textContent = label;
+      $('#upload-progress-bar').style.width = `${percent}%`;
+    };
+    try {
+      if (file) {
+        const data = await new Promise((resolve, reject) => {
           const reader = new FileReader();
+          reader.onprogress = (progress) => {
+            if (progress.lengthComputable) {
+              updateUploadProgress(Math.min(80, Math.round((progress.loaded / progress.total) * 80)), 'Dosya hazırlanıyor');
+            }
+          };
           reader.onload = () => resolve(String(reader.result).split(',')[1]);
           reader.onerror = () => reject(new Error('Dosya okunamadı.'));
           reader.readAsDataURL(file);
         });
-      } catch (error) {
-        window.alert(error.message);
-        return;
+        files.push({ name: file.name, type: file.type || 'application/octet-stream', data });
+        updateUploadProgress(90, 'Sunucuya aktarılıyor');
       }
-      files.push({ name: file.name, type: file.type || 'application/octet-stream', data });
-    }
-    const channel = activeChannel;
-    if (channel === 'general' || activePrivateUser || channelMap.has(channel)) {
-      socket.emit('chat:send', { channel, text, files });
-      input.value = '';
-      $('#file-input').value = '';
-      $('#file-name').textContent = '';
+      const result = await new Promise((resolve, reject) => {
+        socket.timeout(20000).emit('chat:send', {
+          channel, text, files, replyTo: replyingTo
+        }, (error, response) => {
+          if (error) reject(new Error('Sunucu yanıt vermedi; mesaj gönderilemedi.'));
+          else resolve(response);
+        });
+      });
+      if (!result?.ok) throw new Error(result?.error || 'Mesaj gönderilemedi.');
+      if (input.value.trim() === text) input.value = '';
+      if ($('#file-input').files[0] === file) {
+        $('#file-input').value = '';
+        $('#file-name').textContent = '';
+      }
+      if (replyTarget?.id === replyingTo) {
+        replyTarget = null;
+        $('#reply-preview').classList.add('hidden');
+        $('#reply-preview').classList.remove('flex');
+      }
+      if (file && bonusAttachments && file.size > 3 * 1024 * 1024) bonusAttachments -= 1;
+    } catch (error) {
+      window.alert(error.message);
+    } finally {
+      sendingMessage = false;
+      submitButton.disabled = false;
+      $('#upload-progress-wrap').classList.add('hidden');
+      updateUploadProgress(0, 'Dosya hazırlanıyor');
     }
   });
 
   $('#file-input').addEventListener('change', (event) => {
     const file = event.target.files[0];
     $('#file-name').textContent = file ? file.name : '';
+  });
+
+  $('#message-search').addEventListener('input', applyMessageFilter);
+  $('#reply-cancel').addEventListener('click', () => {
+    replyTarget = null;
+    $('#reply-preview').classList.add('hidden');
+    $('#reply-preview').classList.remove('flex');
+  });
+
+  $('#spin-open').addEventListener('click', () => {
+    $('#spin-result').textContent = spinNextAt > Date.now()
+      ? `Yeni hakkınız: ${new Date(spinNextAt).toLocaleDateString('tr-TR')}`
+      : 'Her hafta bir kez çevir, takım ruhuna ödül kat!';
+    $('#spin-panel').classList.remove('hidden');
+  });
+  $('#spin-close').addEventListener('click', () => $('#spin-panel').classList.add('hidden'));
+  $('#spin-button').addEventListener('click', () => {
+    if (spinInProgress || !socket?.connected || spinNextAt > Date.now()) return;
+    spinInProgress = true;
+    $('#spin-button').disabled = true;
+    $('#spin-wheel').classList.remove('wheel-spinning');
+    void $('#spin-wheel').offsetWidth;
+    $('#spin-wheel').classList.add('wheel-spinning');
+    $('#spin-result').textContent = 'Şansınız dönüyor…';
+    socket.emit('weekly:spin', async (result) => {
+      if (!result?.ok) {
+        updateSpinStatus({ available: false, nextSpinAt: result?.nextSpinAt || spinNextAt });
+        $('#spin-result').textContent = result?.error || 'Çark çevrilemedi.';
+        spinInProgress = false;
+        return;
+      }
+      updateSpinStatus({ available: false, nextSpinAt: result.nextSpinAt });
+      await new Promise((resolve) => window.setTimeout(resolve, 2000));
+      $('#spin-wheel').classList.remove('wheel-spinning');
+      $('#spin-result').textContent = `Kazandınız: ${result.reward.label}!`;
+      showToast(`🎡 Haftalık ödülünüz: ${result.reward.label}`);
+      spinInProgress = false;
+    });
+  });
+
+  $('#member-group-open').addEventListener('click', () => $('#member-group-panel').classList.remove('hidden'));
+  $('#member-group-close').addEventListener('click', () => $('#member-group-panel').classList.add('hidden'));
+  $('#member-channel-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    socket.emit('channel:create', {
+      name: $('#member-channel-name').value,
+      topic: $('#member-channel-topic').value,
+      type: $('#member-channel-type').value
+    }, (result) => {
+      if (result?.ok) {
+        $('#member-channel-form').reset();
+        $('#member-group-panel').classList.add('hidden');
+      }
+      handleResult(result);
+    });
   });
 
   $('#mic-btn').addEventListener('click', () => {
@@ -617,7 +896,8 @@
     event.preventDefault();
     socket.emit('admin:settings:update', {
       name: $('#team-name-input').value,
-      teamPassword: $('#new-team-password').value
+      teamPassword: $('#new-team-password').value,
+      allowMemberChannels: $('#allow-member-channels').checked
     }, (result) => {
       if (!result?.ok) return handleResult(result);
       $('#new-team-password').value = '';
@@ -628,9 +908,13 @@
     event.preventDefault();
     socket.emit('admin:channel:create', {
       name: $('#new-channel-name').value,
+      topic: $('#new-channel-topic').value,
       type: $('#new-channel-type').value
     }, (result) => {
-      if (result?.ok) $('#new-channel-name').value = '';
+      if (result?.ok) {
+        $('#new-channel-name').value = '';
+        $('#new-channel-topic').value = '';
+      }
       handleResult(result);
     });
   });
