@@ -1,27 +1,51 @@
-# FLL Team Chat
+# 💬 FLL Team Chat — Ekip İletişim & WebRTC Toplantı Platformu
 
-A Turkish team chat and WebRTC voice/video app for up to eight simultaneous users. Express, Socket.IO, and PeerJS run together on one Node.js service. There is no database: accounts, team settings, groups, messages, and shared files are stored in RAM and reset when the service restarts.
+**Developed by [@kozmonot20](https://github.com/kozmonot20) • [Kozmo Space](https://github.com)**  
+*FIRST LEGO League (FLL) ve öğrenci teknoloji takımları için geliştirilmiş; veritabanı gerektirmeyen, tamamen RAM tabanlı, yüksek güvenlikli ekip sohbet ve sesli/görüntülü görüşme uygulaması.*
 
-## Run locally
+🌐 **Canlı Demo / Live App:** [fll-team-chat.onrender.com](https://fll-team-chat.onrender.com/)
 
-```sh
+---
+
+## ✨ Öne Çıkan Özellikler
+
+* **📊 Canlı Bellek & Kota Göstergesi (Herkese Açık):** Sunucudaki kalan mesaj kapasitesi (`2.000`), dosya depolama alanı (`16 MB`), çevrimiçi üye sayısı (`8`) ve aktif kanal (`30`) limitlerini anlık ilerleme çubuğu üzerinden takip etme.
+* **🎡 Haftalık Şans Çarkı (Weekly Spin Wheel):** Tüm takım üyelerinin haftada 1 kez çevirebileceği; **ekstra mesaj/dosya gönderme hakları**, **özel neon/altın isim rozetleri**, **takım konfetisi** ve **FLL motivasyon ödülleri** kazandıran etkileşimli çark sistemi.
+* **🔍 Gelişmiş Mesajlaşma & Arama:** Sohbet geçmişinde anlık kelime/kişi arama, mesajlara alıntı yaparak yanıtlama (Reply) ve hızlı emoji tepkileri (`👍`, `❤️`, `🚀`, `😂`).
+* **📁 Görsel Önizleme & Dosya Paylaşımı:** Sohbete gönderilen görseller (`PNG`, `JPG`, `WEBP`) için sohbet içi canlı önizleme ve diğer dosyalar için hızlı indirme desteği.
+* **🎙️ WebRTC Sesli & Görüntülü Görüşme:** Express, Socket.IO ve PeerJS altyapısı ile iki adet çok katılımlı toplantı odası, birebir özel aramalar, mikrofon/kamera kontrolü ve ekran paylaşımı.
+* **🛠️ Gelişmiş Grup & Yönetici Paneli:** Konu açıklamalı metin/sesli grup oluşturma, silinen gruplardan otomatik `#general` yönlendirmesi, üye şifre sıfırlama ve takım ayarları yönetimi.
+* **🔒 Veritabanı Yok & Yüksek Güvenlik:** Tüm hesaplar, şifreler (`crypto.scrypt` + `salt` ile hashlenmiş) ve mesajlar yalnızca sunucu RAM'inde tutulur; servis yeniden başlatıldığında tüm veriler otomatik sıfırlanır.
+
+---
+
+## 🚀 Yerel Kurulum (Run Locally)
+
+Projeyi kendi bilgisayarınızda çalıştırmak için:
+
+```bash
+git clone https://github.com
+cd fll-team-chat
 npm install
 npm start
 ```
 
-Open `http://localhost:3000`. The default team password is `1234`; set `ROOM_PASSWORD` to change it. Set `ADMIN_PASSWORD` to enable the dedicated `admin` login.
+Tarayıcınızda **`http://localhost:3000`** adresini açın.  
+* **Varsayılan Takım Şifresi:** `1234` (Değiştirmek için `ROOM_PASSWORD` ortam değişkenini ayarlayın).
+* **Yönetici Girişi:** `ADMIN_PASSWORD` ortam değişkenini tanımlayıp `admin` kullanıcı adıyla giriş yapın.
 
-## Deploy to Render
+---
 
-Create a **Web Service** from this repository. Render detects `npm install` and `npm start`; no database or separate signaling service is needed. Add `ADMIN_PASSWORD` and `ROOM_PASSWORD` as secret environment variables in Render before inviting the team. The admin signs in with username `admin` and `ADMIN_PASSWORD`. Members sign in with their username, the shared team password, and their own personal password. The first successful login for a username creates its account; usernames and personal passwords are held in memory and must be created again after a restart. Render's HTTPS is required for browser microphone, camera, and screen-sharing permissions.
+## ☁️ Render Üzerinde Yayınlama (Deploy to Render)
 
-## Features
+1. Bu repodan Render üzerinde yeni bir **Web Service** oluşturun.
+2. Render otomatik olarak `npm install` ve `npm start` komutlarını algılayacaktır; harici veritabanı veya ayrı bir sinyal sunucusu gerekmez.
+3. Takımı davet etmeden önce Render panelinden **Environment Variables** kısmına `ADMIN_PASSWORD` ve `ROOM_PASSWORD` değerlerini ekleyin.
+4. Mikrofon, kamera ve ekran paylaşımı izinleri için Render'ın sağladığı **HTTPS** bağlantısını kullanın.
 
-- Admin panel for team name/password, text and voice group management, and member password resets
-- Shared team password plus per-member personal passwords; up to 32 in-memory accounts and eight simultaneous users
-- General chat, two multi-person meeting rooms, custom groups, and direct messages
-- Peer-to-peer audio/video calls, microphone and camera toggles, screen sharing, and leave controls
-- File sharing (up to 3 MB per file), with messages removable by their author or the admin
-- Bounded in-memory history: 100 messages per group, 2,000 messages total, and 16 MB of retained attachments; older content is discarded as limits are reached
+---
 
-Calls use a peer-to-peer mesh. For best performance, use a small group and a modern browser with microphone/camera access. No TURN relay is bundled, so some restrictive networks may prevent calls. The in-memory setup is intended for a small private team and is not durable storage; restarting or redeploying clears accounts and content.
+## 📄 Lisans & Geliştirici
+
+* **Geliştirici / Lead Developer:** [@kozmonot20](https://github.com/kozmonot20) — [Kozmo Space](https://github.com)
+* **Lisans:** [GNU General Public License v3.0 (GPL-3.0)](LICENSE)
